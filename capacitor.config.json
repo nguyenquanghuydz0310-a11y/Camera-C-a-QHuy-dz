@@ -1,0 +1,8 @@
+{
+  "appId": "com.example.cama7",
+  "appName": "Cam A7",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
