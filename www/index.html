@@ -17,21 +17,21 @@ h1{font-size:22px;margin:0}
 .view p{padding:24px;margin:0;color:#cfd6d7}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .row3{display:grid;grid-template-columns:1fr 1.4fr 1fr;gap:8px}
-.btn{font:inherit;font-weight:600;padding:12px 10px;border-radius:8px;border:1px solid var(--accent);background:transparent;color:var(--accent);text-align:center;cursor:pointer;position:relative}
+.btn{font:inherit;font-weight:600;padding:12px 10px;border-radius:8px;border:1px solid var(--accent);background:transparent;color:var(--accent);text-align:center;cursor:pointer;position:relative;display:block}
 .main{background:var(--accent);color:var(--on)}
 .btn:disabled{opacity:.4;cursor:default}
 .btn input{position:absolute;opacity:0;width:1px;height:1px}
 label.f{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);min-width:0}
 input[type=text]{font:inherit;padding:9px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--fg);min-width:0}
 input[type=range]{width:100%;accent-color:var(--accent)}
-#msg{color:var(--mute);font-size:13px;margin:0;min-height:1.4em}
+#msg{color:var(--mute);font-size:13px;margin:0;min-height:1.4em;word-break:break-word}
 </style>
 </head>
 <body>
 <main>
 <h1>Cam A7</h1>
 <div class="view">
-  <p id="empty">Bấm "Mở camera" để chụp trực tiếp<br>hoặc chọn ảnh sẵn trong máy.</p>
+  <p id="empty">Bấm "Mở camera" để chụp trực tiếp,<br>"Chụp hệ thống" nếu máy cũ chặn,<br>hoặc chọn ảnh sẵn trong máy.</p>
   <video id="video" playsinline autoplay muted hidden></video>
   <img id="out" alt="Ảnh đã xử lý" hidden>
 </div>
@@ -40,6 +40,8 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   <button class="btn main" id="openCam" type="button">Mở camera</button>
   <label class="btn">Chọn ảnh<input id="pick" type="file" accept="image/*"></label>
 </div>
+
+<label class="btn" id="nativeSnap">Chụp hệ thống<input id="camFile" type="file" accept="image/*" capture="environment"></label>
 
 <div class="row3" id="camControls" hidden>
   <button class="btn" id="flipCam" type="button">Đổi cam</button>
@@ -69,7 +71,7 @@ function stopCamera(){
 
 async function startCamera(){
   if(!navigator.mediaDevices?.getUserMedia){
-    $('msg').textContent='WebView/trình duyệt không hỗ trợ getUserMedia.';return;
+    $('msg').textContent='WebView không có getUserMedia, bấm "Chụp hệ thống".';return;
   }
   stopCamera();$('msg').textContent='Đang mở camera…';
   try{
@@ -79,7 +81,7 @@ async function startCamera(){
     $('idleControls').hidden=true;$('camControls').hidden=false;$('save').disabled=true;
     $('msg').textContent='Đang bật camera trực tiếp.';
   }catch(e){
-    $('msg').textContent='Lỗi mở camera: '+(e?.name||'không rõ');stopCamera();
+    $('msg').textContent='Lỗi mở camera: '+(e?.name||'không rõ')+(e?.message?' - '+e.message:'');stopCamera();
   }
 }
 
@@ -104,4 +106,63 @@ function load(e){
   stopCamera();
   const u=URL.createObjectURL(file),im=new Image();
   im.onload=()=>{src=im;stamp=makeStamp(file.lastModified||Date.now());URL.revokeObjectURL(u);render();};
-  im.onerror=()=>{URL.revokeObject
+  im.onerror=()=>{URL.revokeObjectURL(u);$('msg').textContent='Không đọc được ảnh.';};
+  im.src=u;
+}
+
+function sharpen(ctx,w,h,amt){
+  if(!amt)return;
+  const img=ctx.getImageData(0,0,w,h),d=img.data,o=new Uint8ClampedArray(d),r=w*4;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+    const i=y*r+x*4;
+    for(let c=0;c<3;c++){
+      const k=i+c,diff=o[k]-(o[k-4]+o[k+4]+o[k-r]+o[k+r])/4;
+      if(Math.abs(diff)>2){const v=o[k]+diff*amt;d[k]=v<0?0:v>255?255:v;}
+    }
+  }
+  ctx.putImageData(img,0,0);
+}
+
+function render(){
+  if(!src)return;
+  const id=++job;$('msg').textContent='Đang xử lý…';$('save').disabled=true;
+  setTimeout(()=>{
+    if(id!==job)return;
+    const maxSide=1600,k=Math.min(1,maxSide/Math.max(src.naturalWidth,src.naturalHeight));
+    const w=Math.max(1,Math.round(src.naturalWidth*k)),h=Math.max(1,Math.round(src.naturalHeight*k));
+    const bar=Math.round(Math.min(w,h)*.14);
+    const c=document.createElement('canvas');c.width=w;c.height=h+bar;
+    const x=c.getContext('2d',{willReadFrequently:true});
+    x.drawImage(src,0,0,w,h);
+    const img=x.getImageData(0,0,w,h),d=img.data,b=$('bright').value/100,s=$('sat').value/100;
+    for(let i=0;i<d.length;i+=4){
+      const l=.299*d[i]+.587*d[i+1]+.114*d[i+2];
+      for(let j=0;j<3;j++){const v=(l+(d[i+j]-l)*s)*b;d[i+j]=v<0?0:v>255?255:v;}
+    }
+    x.putImageData(img,0,0);sharpen(x,w,h,$('sharp').value/100);frame(x,w,h,bar);
+    c.toBlob(bl=>{
+      if(id!==job||!bl)return;
+      blob=bl;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(bl);
+      $('out').src=url;$('out').hidden=false;$('empty').hidden=true;$('save').disabled=false;$('msg').textContent='Xong.';
+    },'image/jpeg',.92);
+  },40);
+}
+
+function frame(x,w,h,bar){
+  x.fillStyle='#fff';x.fillRect(0,h,w,bar);
+  const pad=bar*.3,mid=h+bar/2,font=(wt,px)=>`${wt} ${px}px system-ui,sans-serif`,half=w*.42;
+  x.textBaseline='middle';x.textAlign='left';
+  x.fillStyle='#111';x.font=font(800,bar*.27);x.fillText($('name').value,pad,mid-bar*.14,half);
+  x.fillStyle='#777';x.font=font(400,bar*.17);x.fillText(stamp,pad,mid+bar*.2,half);
+  x.textAlign='right';x.fillStyle='#111';x.font=font(700,bar*.21);x.fillText($('spec').value,w-pad,mid,w*.34);
+  const tw=Math.min(x.measureText($('spec').value).width,w*.34),line=w-pad-tw-bar*.2;
+  x.fillStyle='#ccc';x.fillRect(line,h+bar*.27,Math.max(1,bar*.012),bar*.46);
+  const cx=line-bar*.4,R=bar*.2;
+  x.strokeStyle='#0b7f76';x.lineWidth=bar*.035;x.beginPath();x.arc(cx,mid,R,0,7);x.stroke();
+  for(let i=0;i<6;i++){const a=i*Math.PI/3;x.beginPath();x.moveTo(cx+Math.cos(a)*R,mid+Math.sin(a)*R);x.lineTo(cx+Math.cos(a+2)*R*.55,mid+Math.sin(a+2)*R*.55);x.stroke();}
+}
+
+$('openCam').onclick=startCamera;$('snap').onclick=snapFromVideo;
+$('closeCam').onclick=()=>{stopCamera();if(src)$('out').hidden=false;else $('empty').hidden=false;$('save').disabled=!blob;$('msg').textContent='';};$('flipCam').onclick=()=>{facing=facing==='environment'?'user':'environment';startCamera();};
+$('pick').onchange=load;$('camFile').onchange=load;
+for(const id of ['sharp','bright','sat','name','spec']){$(id).oninput=()=>{clearTimeout(timer);job++;$('save').disabled=true;timer=setTimeout(render,250);};}
